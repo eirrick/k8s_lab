@@ -1,0 +1,207 @@
+---
+- name: K8s setup
+  hosts: ubuntu
+  become: true
+
+  vars:
+    keyring_path: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    k8s_cache_dir: /var/cache/k8s_setup/
+    containerd_default_config: "{{ k8s_cache_dir }}/default_config.toml"
+
+  tasks:
+    - name: Enable IP forwarding
+      ansible.posix.sysctl:
+        name: net.ipv4.ip_forward
+        value: 1
+
+    - name: 10250 kubelet API
+      community.general.ufw:
+        comment: kubelet API
+        proto: tcp
+        rule: allow
+        to_port: 10250
+
+    - name: Check if swap is enabled
+      ansible.builtin.command:
+        cmd: swapon --show --noheadings
+      register: enabled_swaps
+      changed_when: false
+
+    - name: Turn off swap
+      ansible.builtin.command:
+        cmd: swapoff --all
+      when: enabled_swaps.stdout | trim | length > 0
+      register: swap_off
+      changed_when: swap_off.rc == 0
+      failed_when: swap_off.rc != 0
+
+    - name: Disable swap persistently
+      ansible.posix.mount:
+        backup: true
+        path: /swap.img
+        state: absent
+
+    - name: Install the container runtime
+      ansible.builtin.apt:
+        autoclean: true
+        autoremove: true
+        update_cache: true
+        name:
+          - containerd
+
+    - name: Create the k8s_setup cache directory
+      ansible.builtin.file:
+        mode: u=rwX,g=rX,o=
+        path: "{{ k8s_cache_dir }}"
+        state: directory
+
+    - name: Generate the default config
+      ansible.builtin.shell:
+        cmd: containerd config default > {{ containerd_default_config }}
+      changed_when: false
+
+    - name: Change to systemd cgroup driver
+      ansible.builtin.replace:
+        backup: true
+        path: "{{ containerd_default_config }}"
+        regexp: "SystemdCgroup = false"
+        replace: "SystemdCgroup = true"
+        validate: containerd --config=%s config dump
+
+    - name: Verify that /etc/containerd exists
+      ansible.builtin.file:
+        mode: u=rwX,g=rX,o=rX
+        path: /etc/containerd/
+        state: directory
+      register: containerd_config_dir
+
+    - name: Use updated config
+      ansible.builtin.copy:
+        backup: true
+        dest: "{{ containerd_config_dir.path }}/config.toml"
+        mode: u=rw,g=r,o=r
+        remote_src: true
+        src: "{{ containerd_default_config }}"
+      notify: Restart containerd
+
+    - name: Get public signing key for kubernetes repo
+      ansible.builtin.get_url:
+        dest: "{{ k8s_cache_dir }}/Release.key"
+        mode: u=r,g=r,o=r
+        url: https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key
+      register: k8s_key
+
+    - name: Check that the keyring is in the correct location
+      ansible.builtin.stat:
+        path: "{{ keyring_path }}"
+      register: keyring
+
+    - name: Update keyring
+      ansible.builtin.command:
+        cmd: >
+          gpg --yes --dearmor -o {{ keyring_path }} {{ k8s_key.dest }}
+      when: k8s_key.changed or not keyring.stat.exists
+      changed_when: k8s_key.changed or not keyring.stat.exists
+
+    - name: Make sure that the kubernetes repo is listed as a source
+      ansible.builtin.copy:
+        backup: true
+        content: >
+          deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
+          https://pkgs.k8s.io/core:/stable:/v1.37/deb/ /
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        mode: u=rw,g=r,o=r
+
+    - name: Install required k8s packages
+      ansible.builtin.apt:
+        autoclean: true
+        autoremove: true
+        update_cache: true
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gpg
+
+    - name: Install kubectl, kubeadm, kubelet
+      ansible.builtin.apt:
+        autoclean: true
+        autoremove: true
+        update_cache: true
+        name:
+          - kubectl
+          - kubeadm
+          - kubelet
+
+    - name: Hold kubectl, kubeadm, kubelet
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubectl
+        - kubeadm
+        - kubelet
+
+    - name: Verify that kubectl runs
+      ansible.builtin.command:
+        cmd: kubectl version --client
+      register: kubectl_version
+      changed_when: false
+      failed_when: kubectl_version.rc != 0
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.service:
+        name: containerd
+        state: restarted
+
+- name: Open server ports
+  hosts: controllers
+  become: true
+  tasks:
+    - name: 6443 Kubernetes API server
+      community.general.ufw:
+        comment: k8s API server
+        proto: tcp
+        rule: allow
+        to_port: 6443
+
+    - name: 2379 etcd server client API
+      community.general.ufw:
+        comment: etcd server client API
+        proto: tcp
+        rule: allow
+        to_port: 2379
+
+    - name: 2380 etcd server client API
+      community.general.ufw:
+        comment: etcd server client API
+        proto: tcp
+        rule: allow
+        to_port: 2380
+
+    - name: 10259 kube-scheduler
+      community.general.ufw:
+        comment: kube-scheduler
+        proto: tcp
+        rule: allow
+        to_port: 10259
+
+    - name: 10257 kube-controller-manager
+      community.general.ufw:
+        comment: kube-controller-manager
+        proto: tcp
+        rule: allow
+        to_port: 10257
+
+- name: Open worker node ports
+  hosts: workers
+  become: true
+  tasks:
+    - name: 10256 kube-proxy
+      community.general.ufw:
+        comment: kube-proxy
+        proto: tcp
+        rule: allow
+        to_port: 10256
+...

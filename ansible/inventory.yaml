@@ -1,0 +1,25 @@
+---
+ubuntu:
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+
+  children:
+    k8s_lab:
+      children:
+        controllers:
+          hosts:
+            maas:
+
+        workers:
+          vars:
+            ansible_user: ubuntu
+
+          children:
+            amd:
+              hosts:
+                amd-worker:
+
+            nvidia:
+              hosts:
+                nvidia-worker:
+...
