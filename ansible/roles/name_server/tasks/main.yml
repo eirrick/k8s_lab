@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for roles/name_server
+- name: Create the Technitium cache directory
+  ansible.builtin.file:
+    mode: u=rwX,g=rX,o=rX
+    path: /var/cache/technitium/
+    state: directory
+  register: name_server_cache_dir
+
+- name: Download Technitium install script
+  ansible.builtin.get_url:
+    backup: true
+    dest: "{{ name_server_cache_dir.path }}/install.sh"
+    mode: u=rw,g=r,o=r
+    url: https://download.technitium.com/dns/install.sh
+  register: name_server_install_script
+
+- name: Allow DNS UDP
+  community.general.ufw:
+    comment: DNS UDP
+    proto: udp
+    rule: allow
+    to_port: 53
+
+- name: Allow DNS TCP
+  community.general.ufw:
+    comment: DNS TCP
+    proto: tcp
+    rule: allow
+    to_port: 53
+
+- name: Allow DHCP
+  community.general.ufw:
+    comment: DHCP
+    proto: udp
+    rule: allow
+    to_port: 67
+
+- name: Allow Technitium Web UI
+  community.general.ufw:
+    comment: Technitium Web UI
+    proto: tcp
+    rule: allow
+    to_port: 5380
+
+- name: Install Technitium
+  ansible.builtin.command:
+    cmd: bash {{ name_server_install_script.dest }}
+    creates: /opt/technitium/dns/DnsServerApp.dll
+
+- name: Create dropin directory for systemd-networkd-wait-online
+  ansible.builtin.file:
+    mode: u=rwX,g=rX,o=rX
+    path: /etc/systemd/system/systemd-networkd-wait-online.service.d/
+    state: directory
+  register: name_server_network_wait_online_dropin_dir
+
+- name: Fix systemd-networkd-wait-online
+  ansible.builtin.file:
+    path: >-
+      {{ name_server_network_wait_online_dropin_dir.path }}/10-netplan.conf
+    src: /dev/null
+    state: link
+  notify: Reload networkd
+...

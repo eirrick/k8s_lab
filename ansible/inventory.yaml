@@ -4,16 +4,27 @@ ubuntu:
     ansible_python_interpreter: /usr/bin/python3
 
   children:
+    deployment:
+      hosts:
+        maas:
+          ansible_host: 192.168.100.3
+
+    name_server:
+      vars:
+        ansible_user: ubuntu
+      hosts:
+        nameserver:
+          ansible_host: 192.168.100.2
+
     k8s_lab:
+      vars:
+        ansible_user: ubuntu
       children:
-        controllers:
+        control_plane:
           hosts:
-            maas:
+            k8s-control-plane:
 
         workers:
-          vars:
-            ansible_user: ubuntu
-
           children:
             amd:
               hosts:

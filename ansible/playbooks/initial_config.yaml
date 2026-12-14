@@ -1,0 +1,25 @@
+---
+- name: Update configurations for security purposes
+  hosts: ubuntu
+  become: true
+  roles:
+    - common
+
+- name: Install and configure MAAS
+  hosts: deployment
+  become: true
+  roles:
+    - maas
+
+  # vars_prompt:
+  #   - name: maas_admin_email
+  #     prompt: MAAS administrator email
+  #     confirm: true
+  #     private: false
+
+- name: Setup nameserver
+  hosts: name_server
+  become: true
+  roles:
+    - name_server
+...

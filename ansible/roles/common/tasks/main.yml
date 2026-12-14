@@ -1,3 +1,56 @@
-#SPDX-License-Identifier: MIT-0
+# SPDX-License-Identifier: MIT-0
 ---
 # tasks file for roles/common
+- name: SSH configurations
+  ansible.builtin.copy:
+    backup: true
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      AuthenticationMethods publickey
+    dest: /etc/ssh/sshd_config.d/00-security-config.conf
+    group: root
+    mode: u=rw,g=r,o=r
+    owner: root
+    validate: sshd -t -f %s
+  notify: Restart SSH
+
+- name: Lock root account
+  ansible.builtin.user:
+    name: root
+    password_lock: true
+
+- name: Remove nullok from pam auth
+  ansible.builtin.replace:
+    backup: true
+    path: /etc/pam.d/common-auth
+    regexp: \bnullok\b
+
+- name: Restrict /boot/
+  ansible.builtin.file:
+    mode: u=rwX,go=
+    path: /boot/
+    state: "directory"
+
+- name: Restrict /etc/nftables.conf
+  ansible.builtin.file:
+    mode: u=rw,go=
+    path: /etc/nftables.conf
+    state: file
+
+- name: Allow SSH through firewall
+  community.general.ufw:
+    comment: SSH
+    default: deny
+    rule: allow
+    name: OpenSSH
+
+- name: Enable UFW
+  community.general.ufw:
+    state: "enabled"
+
+- name: Remove the apt proxy
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/90curtin-aptproxy
+    state: absent
+...

@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for ansible/roles/maas
+- name: Allow DNS UDP
+  community.general.ufw:
+    comment: DNS UDP
+    proto: udp
+    rule: allow
+    to_port: 53
+
+- name: Allow DNS TCP
+  community.general.ufw:
+    comment: DNS TCP
+    proto: tcp
+    rule: allow
+    to_port: 53
+
+- name: Allow DHCP
+  community.general.ufw:
+    comment: DHCP
+    proto: udp
+    rule: allow
+    to_port: 67
+
+- name: Allow MAAS connections
+  community.general.ufw:
+    comment: MAAS
+    proto: tcp
+    rule: allow
+    to_port: 8000
+
+- name: Allow MAAS Web UI
+  community.general.ufw:
+    comment: MAAS WebUI
+    proto: tcp
+    rule: allow
+    to_port: 5240
+
+- name: Allow TFTP for PXE booting
+  community.general.ufw:
+    comment: TFTP for PXE
+    proto: udp
+    rule: allow
+    to_port: 69
+
+- name: Allow MAAS PXE
+  community.general.ufw:
+    comment: MAAS
+    proto: tcp
+    rule: allow
+    to_port: 5248
+
+- name: Install MAAS
+  community.general.snap:
+    channel: 3.8/stable
+    name: maas
+
+- name: Install PostgreSQL
+  community.general.snap:
+    channel: 16/stable
+    name: postgresql
+
+- name: Install the python PostgreSQL package
+  ansible.builtin.apt:
+    name: python3-psycopg2
+
+- name: Add maas user to PostgreSQL
+  community.postgresql.postgresql_user:
+    login_unix_socket: /tmp/snap-private-tmp/snap.postgresql/tmp
+    name: maas
+    password: "{{ maas_postgresql_password }}"
+
+- name: Create maas database
+  community.postgresql.postgresql_db:
+    login_unix_socket: /tmp/snap-private-tmp/snap.postgresql/tmp
+    name: maas
+    owner: maas
+
+- name: Initialize MAAS
+  ansible.builtin.command:
+    cmd: >-
+      maas init region+rack --database-uri
+      "postgres://maas:{{ maas_postgresql_password }}@localhost/maas"
+      --maas-url http://192.168.100.3:5240/MAAS
+    creates: /var/snap/maas/common/snap_mode
+  no_log: true
+
+- name: Check if admin exists
+  ansible.builtin.command:
+    cmd: maas apikey --username {{ maas_admin_user }}
+  register: maas_admin_exists
+  changed_when: false
+  failed_when: false
+
+- name: Add admin user
+  ansible.builtin.command:
+    cmd: >-
+      maas createadmin --username admin --password {{ maas_admin_user }}
+      --email {{ maas_admin_email }}
+  when: maas_admin_exists.rc != 0
+  changed_when: true
+  no_log: true
+...

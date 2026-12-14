@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for roles/k8s_control_plane
+- name: 6443 Kubernetes API server
+  community.general.ufw:
+    comment: k8s API server
+    proto: tcp
+    rule: allow
+    to_port: 6443
+
+- name: 2379 etcd server client API
+  community.general.ufw:
+    comment: etcd server client API
+    proto: tcp
+    rule: allow
+    to_port: 2379
+
+- name: 2380 etcd server client API
+  community.general.ufw:
+    comment: etcd server client API
+    proto: tcp
+    rule: allow
+    to_port: 2380
+
+- name: 10259 kube-scheduler
+  community.general.ufw:
+    comment: kube-scheduler
+    proto: tcp
+    rule: allow
+    to_port: 10259
+
+- name: 10257 kube-controller-manager
+  community.general.ufw:
+    comment: kube-controller-manager
+    proto: tcp
+    rule: allow
+    to_port: 10257

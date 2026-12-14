@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: MIT-0
+---
+# tasks file for roles/k8s_common
+- name: Enable IP forwarding
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: 1
+
+- name: 10250 kubelet API
+  community.general.ufw:
+    comment: kubelet API
+    proto: tcp
+    rule: allow
+    to_port: 10250
+
+- name: Check if swap is enabled
+  ansible.builtin.command:
+    cmd: swapon --show --noheadings
+  register: k8s_common_enabled_swaps
+  changed_when: false
+  failed_when: false
+
+- name: Turn off swap
+  ansible.builtin.command:
+    cmd: swapoff --all
+  when: k8s_common_enabled_swaps.stdout | trim | length > 0
+  register: k8s_common_swap_off
+  changed_when: true
+  failed_when: k8s_common_swap_off.rc != 0
+
+- name: Disable swap persistently
+  ansible.posix.mount:
+    backup: true
+    path: /swap.img
+    state: absent
+
+- name: Install the container runtime
+  ansible.builtin.apt:
+    name:
+      - containerd
+
+- name: Create the k8s_setup cache directory
+  ansible.builtin.file:
+    mode: u=rwX,g=rX,o=
+    path: "{{ k8s_common_cache_dir }}"
+    state: directory
+
+- name: Generate the default config
+  ansible.builtin.shell:
+    cmd: containerd config default > {{ k8s_common_containerd_default_config }}
+  changed_when: false
+
+- name: Change to systemd cgroup driver
+  ansible.builtin.replace:
+    backup: true
+    path: "{{ k8s_common_containerd_default_config }}"
+    regexp: "SystemdCgroup = false"
+    replace: "SystemdCgroup = true"
+    validate: containerd --config=%s config dump
+  changed_when: false
+
+- name: Verify that /etc/containerd exists
+  ansible.builtin.file:
+    mode: u=rwX,g=rX,o=rX
+    path: /etc/containerd/
+    state: directory
+  register: k8s_common_containerd_config_dir
+
+- name: Use updated config
+  ansible.builtin.copy:
+    backup: true
+    dest: "{{ k8s_common_containerd_config_dir.path }}/config.toml"
+    mode: u=rw,g=r,o=r
+    remote_src: true
+    src: "{{ k8s_common_containerd_default_config }}"
+  notify: Restart containerd
+
+- name: Get public signing key for kubernetes repo
+  ansible.builtin.get_url:
+    backup: true
+    dest: "{{ k8s_common_cache_dir }}/Release.key"
+    mode: u=r,g=r,o=r
+    url: https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key
+  register: k8s_common_key
+
+- name: Check that the keyring is in the correct location
+  ansible.builtin.stat:
+    path: "{{ k8s_common_keyring_path }}"
+  register: k8s_common_keyring
+
+- name: Update keyring
+  ansible.builtin.command:
+    cmd: >-
+      gpg --yes --dearmor -o {{ k8s_common_keyring_path }} {{ k8s_common_key.dest }}
+  when: k8s_common_key.changed or not k8s_common_keyring.stat.exists
+  changed_when: true
+
+- name: Make sure that the kubernetes repo is listed as a source
+  ansible.builtin.copy:
+    backup: true
+    content: >
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
+      https://pkgs.k8s.io/core:/stable:/v1.37/deb/ /
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    mode: u=rw,g=r,o=r
+
+- name: Install required k8s package prerequisites
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gpg
+
+- name: Install kubectl, kubeadm, kubelet
+  ansible.builtin.apt:
+    name:
+      - kubectl
+      - kubeadm
+      - kubelet
+    update_cache: true
+
+- name: Hold kubectl, kubeadm, kubelet
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubectl
+    - kubeadm
+    - kubelet
+
+- name: Verify that kubectl runs
+  ansible.builtin.command:
+    cmd: kubectl version --client
+  register: k8s_common_kubectl_version
+  changed_when: false
+  failed_when: k8s_common_kubectl_version.rc != 0
+...

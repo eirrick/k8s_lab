@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT-0
+---
+# handlers file for roles/name_server
+- name: Apply netplan
+  ansible.builtin.command:
+    cmd: netplan apply
+  changed_when: true
+  failed_when: name_server_netplan_applied.rc != 0
+  register: name_server_netplan_applied
+
+- name: Reload networkd
+  ansible.builtin.command:
+    cmd: networkctl reload
+  changed_when: true
+  failed_when: name_server_networkd_reload.rc != 0
+  register: name_server_networkd_reload
