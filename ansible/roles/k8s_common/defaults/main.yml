@@ -2,6 +2,5 @@
 ---
 # defaults file for roles/k8s_common
 k8s_common_keyring_path: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-k8s_common_cache_dir: /var/cache/k8s_setup/
-k8s_common_containerd_default_config: "{{ k8s_common_cache_dir }}/default_config.toml"
+k8s_common_containerd_default_config: "{{ k8s_cache_dir }}/default_config.toml"
 ...

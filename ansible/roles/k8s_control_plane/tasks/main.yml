@@ -35,3 +35,228 @@
     proto: tcp
     rule: allow
     to_port: 10257
+
+- name: Initialize the control plane node
+  ansible.builtin.command:
+    cmd: kubeadm init
+    creates: "{{ k8s_control_plane_admin_conf }}"
+  register: k8s_control_plane_kubeadm_init
+
+- name: Create .kube directory
+  ansible.builtin.file:
+    mode: u=rwX,g=rX,o=
+    path: ~/.kube
+    state: directory
+  become: false
+  register: k8s_control_plane_user_kube_dir
+
+- name: Copy config file
+  ansible.builtin.copy:
+    backup: true
+    dest: "{{ k8s_control_plane_user_kube_dir.path }}/config"
+    group: ubuntu
+    mode: u=rw,g=,o=
+    owner: ubuntu
+    remote_src: true
+    src: "{{ k8s_control_plane_admin_conf }}"
+
+- name: Join nodes if needed
+  become: false
+  block:
+    - name: Get number of current node
+      ansible.builtin.command:
+        cmd: kubectl get nodes -o json
+      changed_when: false
+      register: k8s_control_plane_nodes
+      failed_when: k8s_control_plane_nodes.rc != 0
+
+    - name: Create a token and get join command
+      ansible.builtin.command:
+        cmd: kubeadm token create --print-join-command
+      changed_when: true
+      failed_when: k8s_control_plane_join_command.rc != 0
+      register: k8s_control_plane_join_command
+      when: >
+        (k8s_control_plane_nodes.stdout | from_json)['items'] | length !=
+        groups['k8s_lab'] | length
+
+- name: Ensure gpg and curl are installed
+  ansible.builtin.apt:
+    name:
+      - gpg
+      - curl
+
+- name: Get Buildkite signing key preparing to install helm
+  ansible.builtin.get_url:
+    backup: true
+    dest: "{{ k8s_cache_dir }}/helm_gpgkey"
+    mode: u=rw,g=r,o=r
+    url: https://packages.buildkite.com/helm-linux/helm-debian/gpgkey
+  register: k8s_control_plane_helm_gpgkey
+
+- name: Get the key
+  ansible.builtin.command:
+    cmd: >-
+      gpg --import --import-options=show-only --with-colons
+      {{ k8s_control_plane_helm_gpgkey.dest }}
+  changed_when: false
+  failed_when: k8s_control_plane_gpg_out.rc != 0
+  register: k8s_control_plane_gpg_out
+
+- name: Get the fingerprint
+  ansible.builtin.set_fact:
+    k8s_control_plane_helm_key_fingerprint: >-
+      {{ k8s_control_plane_gpg_out.stdout
+      | regex_findall('(?m)^fpr:::::::::([0-9A-F]+):$') | first }}
+
+- name: Validate the helm signing key
+  ansible.builtin.assert:
+    fail_msg: |
+      Keys don't match
+      Expected: {{ k8s_control_plane_buildkite_key }}
+      Received: {{ k8s_control_plane_helm_key_fingerprint }}
+    that: k8s_control_plane_helm_key_fingerprint == k8s_control_plane_buildkite_key
+
+- name: Copy to /etc/apt/keyrings
+  ansible.builtin.copy:
+    backup: true
+    dest: /etc/apt/keyrings/helm.asc
+    mode: u=rw,g=r,o=r
+    remote_src: true
+    src: "{{ k8s_control_plane_helm_gpgkey.dest }}"
+
+- name: Setup Buildkite repo
+  ansible.builtin.copy:
+    backup: true
+    content: |
+      Types: deb
+      URIs: https://packages.buildkite.com/helm-linux/helm-debian/any/
+      Suites: any
+      Components: main
+      Signed-By: /etc/apt/keyrings/helm.asc
+    dest: /etc/apt/sources.list.d/helm-stable-debian.sources
+    mode: u=rw,g=r,o=r
+
+- name: Install helm
+  ansible.builtin.apt:
+    name: helm
+    update_cache: true
+
+- name: Install cilium
+  become: false
+  block:
+    - name: Add cilium repo
+      kubernetes.core.helm_repository:
+        repo_name: cilium
+        repo_url: https://helm.cilium.io/
+
+    - name: Install cilium
+      kubernetes.core.helm:
+        atomic: true
+        chart_ref: cilium/cilium
+        chart_version: 1.20.6
+        create_namespace: true
+        release_name: cilium
+        release_namespace: kube-system
+
+    - name: Get current stable cilium CLI version
+      ansible.builtin.uri:
+        return_content: true
+        url: https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt
+      register: k8s_control_plane_cilium_cli_version
+
+- name: Get cilium CLI binary
+  ansible.builtin.get_url:
+    backup: true
+    dest: "{{ k8s_cache_dir }}"
+    mode: u=rw,g=r,o=r
+    url: "{{ item }}"
+  loop:
+    - "{{ k8s_control_plane_cilium_url }}/cilium-linux-amd64.tar.gz"
+    - "{{ k8s_control_plane_cilium_url }}/cilium-linux-amd64.tar.gz.sha256sum"
+  register: k8s_control_plane_cilium_binary
+
+- name: Verify cilium CLI checksum
+  ansible.builtin.command:
+    chdir: "{{ k8s_cache_dir }}"
+    cmd: sha256sum --check {{ (k8s_control_plane_cilium_binary.results | last).dest }}
+  changed_when: false
+  failed_when: k8s_control_plane_cilium_check.rc != 0
+  register: k8s_control_plane_cilium_check
+
+- name: Unpack and install cilium CLI
+  ansible.builtin.unarchive:
+    dest: "{{ k8s_control_plane_local_bin }}"
+    remote_src: true
+    src: "{{ (k8s_control_plane_cilium_binary.results | first).dest }}"
+
+- name: Check status
+  become: false
+  block:
+    - name: Check Cilium status
+      ansible.builtin.command:
+        cmd: cilium status --wait
+      changed_when: false
+      failed_when: k8s_control_plane_cilium_status.rc != 0
+      register: k8s_control_plane_cilium_status
+
+    # - name: Cilium connectivity test
+    #   ansible.builtin.command:
+    #     cmd: cilium connectivity test
+    #   changed_when: false
+    #   failed_when: k8s_control_plane_cilium_test.rc != 0
+    #   register: k8s_control_plane_cilium_test
+
+    - name: Enable hubble
+      ansible.builtin.command:
+        cmd: cilium hubble enable
+      changed_when: true
+      failed_when: k8s_control_plane_hubble_enable.rc != 0
+      register: k8s_control_plane_hubble_enable
+
+    - name: Get current stable hubble CLI version
+      ansible.builtin.uri:
+        return_content: true
+        url: https://raw.githubusercontent.com/cilium/hubble/main/stable.txt
+      register: k8s_control_plane_hubble_cli_version
+
+- name: Hubble observability port
+  community.general.ufw:
+    comment: Hubble observability
+    proto: tcp
+    rule: allow
+    to_port: 4245
+
+- name: Get hubble CLI binary
+  ansible.builtin.get_url:
+    backup: true
+    dest: "{{ k8s_cache_dir }}"
+    mode: u=rw,g=r,o=r
+    url: "{{ item }}"
+  loop:
+    - "{{ k8s_control_plane_hubble_url }}/hubble-linux-amd64.tar.gz"
+    - "{{ k8s_control_plane_hubble_url }}/hubble-linux-amd64.tar.gz.sha256sum"
+  register: k8s_control_plane_hubble_binary
+
+- name: Verify hubble checksum
+  ansible.builtin.command:
+    chdir: "{{ k8s_cache_dir }}"
+    cmd: sha256sum --check {{ (k8s_control_plane_hubble_binary.results | last).dest }}
+  changed_when: false
+  failed_when: k8s_control_plane_hubble_check.rc != 0
+  register: k8s_control_plane_hubble_check
+
+- name: Unpack and install hubble CLI
+  ansible.builtin.unarchive:
+    dest: "{{ k8s_control_plane_local_bin }}"
+    remote_src: true
+    src: "{{ (k8s_control_plane_hubble_binary.results | first).dest }}"
+
+- name: Check Cilium status
+  ansible.builtin.command:
+    cmd: cilium status --wait
+  become: false
+  changed_when: false
+  failed_when: k8s_control_plane_cilium_status.rc != 0
+  register: k8s_control_plane_cilium_status
+...

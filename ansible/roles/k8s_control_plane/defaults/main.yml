@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT-0
+---
+# defaults file for roles/k8s_control_plane
+k8s_control_plane_admin_conf: /etc/kubernetes/admin.conf
+k8s_control_plane_buildkite_key: DDF78C3E6EBB2D2CC223C95C62BA89D07698DBC6
+k8s_control_plane_cilium_url: >-
+  {{ ['https://github.com/cilium/cilium-cli/releases/download',
+  k8s_control_plane_cilium_cli_version.content | trim] | path_join }}
+k8s_control_plane_local_bin: /usr/local/bin
+k8s_control_plane_hubble_url: >-
+  {{ ['https://github.com/cilium/hubble/releases/download',
+  k8s_control_plane_hubble_cli_version.content | trim] | path_join }}

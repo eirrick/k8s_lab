@@ -31,7 +31,9 @@
 - name: Disable swap persistently
   ansible.posix.mount:
     backup: true
-    path: /swap.img
+    fstype: swap
+    # 'none' because it's looking for the mount point
+    path: none
     state: absent
 
 - name: Install the container runtime
@@ -42,21 +44,12 @@
 - name: Create the k8s_setup cache directory
   ansible.builtin.file:
     mode: u=rwX,g=rX,o=
-    path: "{{ k8s_common_cache_dir }}"
+    path: "{{ k8s_cache_dir }}"
     state: directory
 
 - name: Generate the default config
   ansible.builtin.shell:
     cmd: containerd config default > {{ k8s_common_containerd_default_config }}
-  changed_when: false
-
-- name: Change to systemd cgroup driver
-  ansible.builtin.replace:
-    backup: true
-    path: "{{ k8s_common_containerd_default_config }}"
-    regexp: "SystemdCgroup = false"
-    replace: "SystemdCgroup = true"
-    validate: containerd --config=%s config dump
   changed_when: false
 
 - name: Verify that /etc/containerd exists
@@ -66,19 +59,27 @@
     state: directory
   register: k8s_common_containerd_config_dir
 
-- name: Use updated config
+- name: Slurp up default config
+  ansible.builtin.slurp:
+    src: "{{ k8s_common_containerd_default_config }}"
+  register: k8s_common_tmp_config
+
+- name: Change to systemd cgroup driver and install config
   ansible.builtin.copy:
     backup: true
+    content: >-
+      {{ k8s_common_tmp_config.content | b64decode | regex_replace(
+        '(?m)^([ \t]*)SystemdCgroup[ \t]*=[ \t]*false[ \t]*$',
+        '\g<1>SystemdCgroup = true'
+      ) }}
     dest: "{{ k8s_common_containerd_config_dir.path }}/config.toml"
     mode: u=rw,g=r,o=r
-    remote_src: true
-    src: "{{ k8s_common_containerd_default_config }}"
   notify: Restart containerd
 
 - name: Get public signing key for kubernetes repo
   ansible.builtin.get_url:
     backup: true
-    dest: "{{ k8s_common_cache_dir }}/Release.key"
+    dest: "{{ k8s_cache_dir }}/Release.key"
     mode: u=r,g=r,o=r
     url: https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key
   register: k8s_common_key
@@ -135,4 +136,25 @@
   register: k8s_common_kubectl_version
   changed_when: false
   failed_when: k8s_common_kubectl_version.rc != 0
+
+- name: Open cilium health port
+  community.general.ufw:
+    comment: Cilium health endpoint
+    proto: tcp
+    rule: allow
+    to_port: 4240
+
+- name: Open cilium VXLAN port
+  community.general.ufw:
+    comment: Cilium VXLAN
+    proto: udp
+    rule: allow
+    to_port: 8472
+
+- name: Open hubble port
+  community.general.ufw:
+    comment: Hubble
+    proto: tcp
+    rule: allow
+    to_port: 4244
 ...

@@ -7,4 +7,18 @@
     proto: tcp
     rule: allow
     to_port: 10256
+
+- name: Get join command
+  ansible.builtin.set_fact:
+    k8s_worker_join_command: >
+      {{ hostvars[groups['control_plane'][0]]['k8s_control_plane_join_command'] }}
+
+- name: Join the kubernetes cluster
+  ansible.builtin.command:
+    cmd: "{{ k8s_worker_join_command.stdout }}"
+  changed_when: true
+  failed_when: k8s_worker_join.rc != 0
+  # no_log: true
+  register: k8s_worker_join
+  when: k8s_worker_join_command is not skipped
 ...

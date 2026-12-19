@@ -1,17 +1,17 @@
 ---
-- name: K8s setup
+- name: Common kubernetes setup
   hosts: k8s_lab
   become: true
   roles:
     - k8s_common
 
-- name: Open server ports
+- name: Control plane kuberenetes setup
   hosts: control_plane
   become: true
   roles:
     - k8s_control_plane
 
-- name: Open worker node ports
+- name: Worker node kubernetes setup
   hosts: workers
   become: true
   roles:
